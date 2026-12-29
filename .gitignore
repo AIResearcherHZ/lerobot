@@ -156,8 +156,8 @@ nautilus/*.yaml
 sbatch*.sh
 
 ### Miscellaneous ###
-# W&B
-wandb/
+# Trackio artifact downloads
+.trackio/
 
 # Dev scripts
 .dev/
@@ -176,10 +176,3 @@ outputs/
 *.urdf
 *.xml
 *.part
-
-# Context-mode session stats (local only, not for upload)
-.github/context-mode/
-.envrc
-models/
-
-!taks_data/**

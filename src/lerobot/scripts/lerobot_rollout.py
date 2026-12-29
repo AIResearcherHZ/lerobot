@@ -26,11 +26,14 @@ Strategies
     --strategy.type=highlight  Ring buffer + keystroke save
     --strategy.type=dagger     Human-in-the-loop (DAgger / RaC)
     --strategy.type=episodic   Episode-oriented recording with reset phases
+    --strategy.type=<name>     Any strategy from an installed ``lerobot_strategy_*``
+                               package (see "Bring your own strategy" in the docs)
 
 Inference backends
 ------------------
     --inference.type=sync      One policy call per control tick (default)
     --inference.type=rtc       Real-Time Chunking for slow VLA models
+    --inference.type=remote    Policy served by lerobot-policy-server (see remote inference docs)
 
 Usage examples
 --------------
@@ -162,6 +165,9 @@ Usage examples
 """
 
 import logging
+import threading
+from collections.abc import Callable
+from typing import cast
 
 from lerobot.cameras.opencv import OpenCVCameraConfig  # noqa: F401
 from lerobot.cameras.realsense import RealSenseCameraConfig  # noqa: F401
@@ -170,19 +176,24 @@ from lerobot.configs import parser
 from lerobot.robots import (  # noqa: F401
     Robot,
     RobotConfig,
+    asimov,
+    bi_metal_follower,
     bi_openarm_follower,
     bi_rebot_b601_follower,
     bi_so_follower,
+    bi_yam_follower,
     earthrover_mini_plus,
     hope_jr,
     koch_follower,
     lekiwi,
+    metal_follower,
     omx_follower,
     openarm_follower,
-    reachy2,
     rebot_b601_follower,
+    sim_robot,
     so_follower,
     unitree_g1 as unitree_g1_robot,
+    yam_follower,
 )
 from lerobot.rollout import (
     InteractiveSession,
@@ -194,16 +205,20 @@ from lerobot.rollout import (
 from lerobot.teleoperators import (  # noqa: F401
     Teleoperator,
     TeleoperatorConfig,
+    bi_metal_leader,
     bi_openarm_leader,
     bi_openarm_mini,
     bi_rebot_102_leader,
     bi_so_leader,
+    composite,
+    gamepad,
     homunculus,
+    keyboard,
     koch_leader,
+    metal_leader,
     omx_leader,
     openarm_leader,
     openarm_mini,
-    reachy2_teleoperator,
     rebot_102_leader,
     so_leader,
     unitree_g1,
@@ -219,7 +234,7 @@ logger = logging.getLogger(__name__)
 @parser.wrap()
 def rollout(cfg: RolloutConfig):
     """Main entry point for policy deployment."""
-    init_logging()
+    init_logging(console_level=cfg.inference.log_level)
 
     if cfg.display_data:
         logger.info(
@@ -232,6 +247,8 @@ def rollout(cfg: RolloutConfig):
 
     signal_handler = ProcessSignalHandler(use_threads=True, display_pid=False)
     shutdown_event = signal_handler.shutdown_event
+    if not isinstance(shutdown_event, threading.Event):
+        raise RuntimeError("ProcessSignalHandler(use_threads=True) must hand out a threading.Event")
     if cfg.interactive:
         # /reset and /stop end the control loop via the local flag; process signals still
         # propagate through the parent event.
@@ -249,11 +266,13 @@ def rollout(cfg: RolloutConfig):
         f"{cfg.duration}s" if cfg.duration > 0 else "infinite",
     )
 
+    session: InteractiveSession | None = None
     try:
         strategy.setup(ctx)
         if cfg.interactive:
             logger.info("Rollout setup complete — starting interactive session (robot idle until /start)")
-            InteractiveSession(strategy, ctx).run()
+            session = InteractiveSession(strategy, ctx)
+            session.run()
         else:
             logger.info("Rollout setup complete, starting rollout...")
             strategy.run(ctx)
@@ -264,13 +283,17 @@ def rollout(cfg: RolloutConfig):
         if cfg.display_data:
             shutdown_visualization(cfg.display_mode)
 
+    failure = session.controller if session is not None else ctx.policy.inference
+    if failure.failed:
+        logger.error("Rollout ended by a terminal fault: %s", failure.failure_traceback)
+        raise SystemExit(1)
     logger.info("Rollout finished")
 
 
-def main():
+def main() -> None:
     """CLI entry point for ``lerobot-rollout``."""
     register_third_party_plugins()
-    rollout()
+    cast(Callable[[], None], rollout)()
 
 
 if __name__ == "__main__":
